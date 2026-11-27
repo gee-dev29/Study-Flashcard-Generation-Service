@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lesson Cards</title>
+  <style>
+    :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #202b38; background: #f4f6f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: white; border-bottom: 1px solid #e1e6e9; padding: 18px max(24px, calc((100% - 1040px) / 2)); }
+    header strong { font-size: 17px; }
+    main { max-width: 1040px; margin: 34px auto; padding: 0 24px 48px; }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    .intro, .hint, .meta { color: #65717b; }
+    .intro { margin: 0 0 24px; }
+    .panel, .card { background: white; border: 1px solid #e1e6e9; border-radius: 9px; }
+    .panel { padding: 20px; }
+    label { display: block; font-weight: 600; margin-bottom: 9px; }
+    textarea { display: block; width: 100%; min-height: 230px; resize: vertical; padding: 12px; border: 1px solid #cbd4da; border-radius: 6px; font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; color: #202b38; }
+    .hint { margin: 9px 0 16px; font-size: 13px; }
+    button { border: 0; border-radius: 6px; padding: 10px 15px; background: #176b57; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #eef2f3; color: #34434c; border: 1px solid #d5dde1; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .actions { display: flex; flex-wrap: wrap; gap: 9px; }
+    #message { min-height: 22px; margin: 12px 0 0; color: #a13d32; font-size: 14px; }
+    #results { margin-top: 26px; }
+    .results-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    h2 { font-size: 19px; margin: 0; }
+    .counts { color: #65717b; font-size: 14px; margin: 7px 0 16px; }
+    .card { padding: 17px; margin: 10px 0; }
+    .card h3 { font-size: 16px; margin: 0 0 9px; }
+    .card p { margin: 5px 0; line-height: 1.5; }
+    .meta { font-size: 13px; margin-top: 10px !important; }
+    .rejected { border-left: 4px solid #c78229; }
+    .badge { display: inline-block; border-radius: 20px; background: #fff3df; padding: 3px 8px; color: #82520f; font-size: 12px; }
+    .approve { margin-top: 12px; }
+    @media (max-width: 620px) { main { margin-top: 24px; padding: 0 14px 32px; } header { padding: 16px 14px; } .panel { padding: 14px; } }
+  </style>
+</head>
+<body>
+  <header><strong>Lesson Cards</strong></header>
+  <main>
+    <h1>Make revision cards from a lesson</h1>
+    <p class="intro">Paste lesson notes, check the evidence on each card, then export the set for your class.</p>
+    <section class="panel">
+      <label for="lesson">Lesson text</label>
+      <textarea id="lesson" maxlength="40000" placeholder="Paste lesson notes here. Use --- Page 2 --- on its own line to mark page changes."></textarea>
+      <p class="hint">Cards are made from definition-style statements. Answers quote the lesson and include the page where they came from.</p>
+      <div class="actions">
+        <button id="generate">Generate cards</button>
+        <button class="secondary" id="sample">Load sample lesson</button>
+      </div>
+      <p id="message" role="status"></p>
+    </section>
+    <section id="results" hidden>
+      <div class="results-head">
+        <h2>Review cards</h2>
+        <button class="secondary" id="export">Export approved cards (CSV)</button>
+      </div>
+      <p class="counts" id="counts"></p>
+      <div id="accepted"></div>
+      <h2 id="rejected-title">Needs review</h2>
+      <div id="rejected"></div>
+    </section>
+  </main>
+  <script>
+    const lessonInput = document.querySelector("#lesson");
+    const message = document.querySelector("#message");
+    const results = document.querySelector("#results");
+    let approvedCards = [];
+
+    function renderCard(card, rejected = false) {
+      const article = document.createElement("article");
+      article.className = `card${rejected ? " rejected" : ""}`;
+      const title = document.createElement("h3");
+      title.textContent = card.question;
+      const answer = document.createElement("p");
+      answer.textContent = card.answer;
+      const source = document.createElement("p");
+      source.className = "meta";
+      source.textContent = `Source: page ${card.source_page}`;
+      article.append(title, answer, source);
+      if (rejected) {
+        const reason = document.createElement("p");
+        reason.innerHTML = `<span class="badge">Rejected</span> ${escapeHtml(card.reason)}`;
+        const approve = document.createElement("button");
+        approve.className = "secondary approve";
+        approve.textContent = "Approve after review";
+        approve.addEventListener("click", () => {
+          approvedCards.push({ ...card, status: "teacher-approved" });
+          approve.disabled = true;
+          approve.textContent = "Approved";
+        });
+        article.append(reason, approve);
+      }
+      return article;
+    }
+
+    function escapeHtml(text) {
+      return text.replace(/[&<>"']/g, character => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      })[character]);
+    }
+
+    document.querySelector("#sample").addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/sample");
+        const data = await response.json();
+        lessonInput.value = data.lesson;
+        message.textContent = "";
+      } catch {
+        message.textContent = "Could not load the sample lesson.";
+      }
+    });
+
+    document.querySelector("#generate").addEventListener("click", async event => {
+      message.textContent = "";
+      if (!lessonInput.value.trim()) {
+        message.textContent = "Enter lesson text first.";
+        return;
+      }
+      const button = event.currentTarget;
+      button.disabled = true;
+      button.textContent = "Generating…";
+      try {
+        const response = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lesson: lessonInput.value })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not generate cards.");
+        approvedCards = data.cards;
+        document.querySelector("#accepted").replaceChildren(...data.cards.map(card => renderCard(card)));
+        document.querySelector("#rejected").replaceChildren(...data.rejected.map(card => renderCard(card, true)));
+        document.querySelector("#counts").textContent =
+          `${data.stats.accepted} accepted · ${data.stats.rejected} rejected · ${data.stats.skipped} statements skipped`;
+        document.querySelector("#rejected-title").hidden = data.rejected.length === 0;
+        results.hidden = false;
+        if (data.cards.length === 0 && data.rejected.length === 0) {
+          message.textContent = "No definition-style statements found. Add statements such as “A cell is the basic unit of life.”";
+        }
+      } catch (error) {
+        message.textContent = error.message || "Could not reach the local app.";
+      } finally {
+        button.disabled = false;
+        button.textContent = "Generate cards";
+      }
+    });
+
+    document.querySelector("#export").addEventListener("click", () => {
+      if (!approvedCards.length) {
+        message.textContent = "There are no approved cards to export.";
+        return;
+      }
+      const quote = value => `"${String(value).replace(/"/g, '""')}"`;
+      const rows = [
+        ["Question", "Answer", "Source page", "Review status"],
+        ...approvedCards.map(card => [card.question, card.answer, card.source_page, card.status])
+      ];
+      const csv = rows.map(row => row.map(quote).join(",")).join("\r\n");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      link.download = "lesson-flashcards.csv";
+      link.click();
+      URL.revokeObjectURL(link.href);
+    });
+  </script>
+</body>
+</html>
